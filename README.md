@@ -14,6 +14,12 @@ These are plain git tooling — no editor, agent, or framework specifics.
 | `worktree-helpers.sh` | Sourceable shell functions `newtree` / `rmtree`. |
 | `lib/logging.sh` | Colored `print_*` helpers used by the setup script. |
 
+## Dependencies
+
+- **Requires:** git, bash. Nothing else.
+- **Provides:** `newtree`, `rmtree`, `setup-git-repo-with-trees.sh`.
+- **Consumes:** nothing. This is a base tool with no upstream dependencies.
+
 ## Install
 
 Source the helpers from your shell config (`~/.bashrc`, `~/.zshrc`, …):
