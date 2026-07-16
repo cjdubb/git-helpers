@@ -54,7 +54,8 @@ newtree feat/my-feature
 
 - Checks out an existing `origin/<branch>` if it exists (setting upstream).
 - Falls back to a slash/dash match (e.g. `user-feature` → `user/feature`).
-- Otherwise creates a new branch from `origin/master`.
+- Otherwise creates a new branch from the remote's default branch (resolved
+  from `origin/HEAD`, falling back to `origin/master`).
 - `cd`s you into the new worktree, created as a sibling directory with slashes
   replaced by dashes (`feat/my-feature` → `feat-my-feature/`).
 
@@ -73,6 +74,8 @@ Extra flags are passed through to `git worktree remove` (e.g. `rmtree feat-my-fe
 
 - **`newtree`/`rmtree` must be run from the worktree root** (the dir containing
   `.bare/`). They error out otherwise.
-- **New branches are created from `origin/master`.** If your repo's default
-  branch is `main` (or anything else), change the `origin/master` reference near
-  the end of `newtree` in `worktree-helpers.sh`.
+- **New branches are created from the remote's default branch.** `newtree`
+  resolves it from `refs/remotes/origin/HEAD` (running `git remote set-head
+  origin --auto` once to populate it if needed), so `main`, `master`, or any
+  other default works automatically. If it cannot be resolved (e.g. offline
+  with no cached value), it falls back to `origin/master` with a warning.

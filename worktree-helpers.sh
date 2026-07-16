@@ -15,6 +15,31 @@
 __wt_log_error() { echo -e "\033[0;31m✗ $1\033[0m"; }
 __wt_log_warn()  { echo -e "\033[0;33m⚠ $1\033[0m"; }
 
+# Resolve origin's default branch as a start-point ref (e.g. "origin/main").
+# Run from a worktree root (the dir containing .bare/). Resolution order:
+#   (a) refs/remotes/origin/HEAD if already cached (offline, no network call);
+#   (b) otherwise `git remote set-head origin --auto` (one network call that
+#       caches the answer for next time), then re-read;
+#   (c) final fallback to origin/master, with a warning on stderr.
+# Prints the ref to stdout; keep all other output off stdout so callers can
+# capture the result via command substitution.
+__wt_default_branch_ref() {
+    local ref
+    ref=$(git --git-dir=.bare symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)
+    if [[ -n "$ref" ]]; then
+        echo "$ref"
+        return 0
+    fi
+    git --git-dir=.bare remote set-head origin --auto &>/dev/null
+    ref=$(git --git-dir=.bare symbolic-ref --short refs/remotes/origin/HEAD 2>/dev/null)
+    if [[ -n "$ref" ]]; then
+        echo "$ref"
+        return 0
+    fi
+    __wt_log_warn "Could not resolve origin's default branch; falling back to origin/master" >&2
+    echo "origin/master"
+}
+
 # Create a new worktree with branch. Run from a repo's worktree-root (the
 # directory containing .bare/) — newtree keys off the .bare/ in cwd, so it
 # works for any repo set up with setup-git-repo-with-trees.sh.
@@ -65,8 +90,10 @@ newtree() {
             git --git-dir=.bare worktree add -B "$branch_name" "$worktree_path" "origin/$branch_name"
             git -C "$worktree_path" branch --set-upstream-to="origin/$branch_name"
         else
-            echo "No remote branch found, creating new branch from origin/master"
-            git --git-dir=.bare worktree add -B "$branch_name" "$worktree_path" origin/master --no-track
+            local base_ref
+            base_ref=$(__wt_default_branch_ref)
+            echo "No remote branch found, creating new branch from $base_ref"
+            git --git-dir=.bare worktree add -B "$branch_name" "$worktree_path" "$base_ref" --no-track
         fi
     fi
     cd "$worktree_path" || return 1
