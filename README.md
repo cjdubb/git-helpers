@@ -1,8 +1,8 @@
 # git-helpers
 
 Small, dependency-free git **worktree** helpers: shell functions (`newtree`,
-`rmtree`, `cloneBareRepo`) for working with bare-clone worktree roots, plus
-setup/teardown scripts that install them into your shell config.
+`rmtree`, `copyenv`, `cloneBareRepo`) for working with bare-clone worktree
+roots, plus setup/teardown scripts that install them into your shell config.
 
 These are plain git tooling — no editor, agent, or framework specifics.
 
@@ -10,7 +10,7 @@ These are plain git tooling — no editor, agent, or framework specifics.
 
 | File | What it is |
 |---|---|
-| `worktree-helpers.sh` | Sourceable shell functions `newtree` / `rmtree` / `cloneBareRepo`. |
+| `worktree-helpers.sh` | Sourceable shell functions `newtree` / `rmtree` / `copyenv` / `cloneBareRepo`. |
 | `setup.sh` | Installs a managed block in your shell config that sources the helpers. |
 | `teardown.sh` | Removes the managed block again. |
 | `setup-git-repo-with-trees.sh` | Standalone script that clones a repo as `<dir>/.bare` and wires up the worktree root (`cloneBareRepo` wraps this). |
@@ -20,7 +20,7 @@ These are plain git tooling — no editor, agent, or framework specifics.
 ## Dependencies
 
 - **Requires:** git, bash (zsh also supported for the sourced functions). Nothing else.
-- **Provides:** `newtree`, `rmtree`, `cloneBareRepo`, `setup.sh`, `teardown.sh`, `setup-git-repo-with-trees.sh`.
+- **Provides:** `newtree`, `rmtree`, `copyenv`, `cloneBareRepo`, `setup.sh`, `teardown.sh`, `setup-git-repo-with-trees.sh`.
 - **Consumes:** nothing. This is a base tool with no upstream dependencies.
 
 ## Install
@@ -101,6 +101,53 @@ Extra flags are passed through to `git worktree remove` (e.g. `rmtree
 feat-my-feature --force`, or just `rmtree --force` from inside a dirty
 worktree). If removal is refused (e.g. dirty worktree), your shell stays
 where it was.
+
+### 4. Copy env files into worktrees (optional)
+
+New worktrees start without untracked files like `.env`. `copyenv` copies a
+per-repository set of env files into a worktree. Configure it once per repo,
+from inside any of its worktrees — the config lives in the shared `.bare`
+repo, so every worktree sees it:
+
+```bash
+copyenv --configure ~/env-files/myproject .env apps/api/.env  # these files
+copyenv --configure ~/env-files/myproject                     # every file under the dir
+```
+
+The first argument is the directory holding the source files; each file is a
+path relative to **both** the source dir and the worktree: `<source>/<rel>`
+is copied to `<worktree>/<rel>`. With no files named, every file found under
+the source dir is used. Named files must exist under the source dir, and
+nothing is written unless everything validates — a fresh config is never born
+broken. Re-running `--configure` replaces the previous configuration. There
+are no renames; parent directories are created as needed and file permissions
+are preserved (`cp -p`).
+
+(Under the hood, `--configure` stores a `copyenv.source` key and multi-valued
+`copyenv.file` keys in the shared repo config — scriptable with plain
+`git config` if you need it.)
+
+```bash
+copyenv                    # provision the worktree you are standing in
+copyenv feat-my-feature    # provision a sibling worktree by name
+copyenv --list             # show the mappings and whether each source exists
+copyenv --force            # overwrite files that already exist in the worktree
+```
+
+Files that already exist in the worktree are skipped with a warning, so
+re-runs are idempotent and never clobber local edits; pass `--force` to
+overwrite them.
+
+**`newtree` runs `copyenv` automatically** after creating a worktree. With no
+`copyenv.source` configured, nothing changes — `newtree` behaves exactly as
+before. When it is configured, a failed copy (missing source dir or file, bad
+config) makes `newtree` return non-zero; the worktree is kept and your shell
+stays inside it, so you can fix the config or source files and re-run
+`copyenv`.
+
+> **Note:** env files are secrets. Make sure the destination paths are
+> ignored by the target project's `.gitignore` — `copyenv` puts the files in
+> the worktree but cannot stop git from tracking them there.
 
 ## Notes
 
