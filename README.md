@@ -110,15 +110,22 @@ from inside any of its worktrees — the config lives in the shared `.bare`
 repo, so every worktree sees it:
 
 ```bash
-git config copyenv.source ~/env-files/myproject   # dir holding the source files
-git config --add copyenv.file '.env'              # repeat per file
-git config --add copyenv.file 'apps/api/.env'
+copyenv --configure ~/env-files/myproject .env apps/api/.env  # these files
+copyenv --configure ~/env-files/myproject                     # every file under the dir
 ```
 
-Each `copyenv.file` value is a path relative to **both** the source dir and
-the worktree: `<source>/<rel>` is copied to `<worktree>/<rel>`. There are no
-renames; parent directories are created as needed and file permissions are
-preserved (`cp -p`).
+The first argument is the directory holding the source files; each file is a
+path relative to **both** the source dir and the worktree: `<source>/<rel>`
+is copied to `<worktree>/<rel>`. With no files named, every file found under
+the source dir is used. Named files must exist under the source dir, and
+nothing is written unless everything validates — a fresh config is never born
+broken. Re-running `--configure` replaces the previous configuration. There
+are no renames; parent directories are created as needed and file permissions
+are preserved (`cp -p`).
+
+(Under the hood, `--configure` stores a `copyenv.source` key and multi-valued
+`copyenv.file` keys in the shared repo config — scriptable with plain
+`git config` if you need it.)
 
 ```bash
 copyenv                    # provision the worktree you are standing in

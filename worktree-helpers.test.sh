@@ -163,18 +163,19 @@ echo "SECRET=three" > "$ENVSRC/local settings.env"
     source "$REPO_DIR/worktree-helpers.sh"
     cd "$ROOT/feat-existing" || exit 9
     copyenv --help >/dev/null 2>&1 || exit 1
-    copyenv --bogus >/dev/null 2>&1 && exit 2
+    copyenv --help 2>&1 | grep -qF -- "--configure" || exit 2
+    copyenv --bogus >/dev/null 2>&1 && exit 3
     exit 0
 )
-check_rc "copyenv --help returns 0; unknown option is a usage error" $?
+check_rc "copyenv --help returns 0 and documents --configure; unknown option is a usage error" $?
 
 (
     source "$REPO_DIR/worktree-helpers.sh"
     cd "$ROOT/feat-existing" || exit 9
     out=$(copyenv 2>&1) && exit 1
-    echo "$out" | grep -qF "copyenv.source" || exit 2
+    echo "$out" | grep -qF "copyenv --configure" || exit 2
 )
-check_rc "copyenv on an unconfigured repo errors with a config hint" $?
+check_rc "copyenv on an unconfigured repo errors with a --configure hint" $?
 
 (
     source "$REPO_DIR/worktree-helpers.sh"
@@ -288,6 +289,92 @@ echo "SECRET=escape" > "$TMPROOT/escape.env" # source exists; validation must re
 )
 check_rc "copyenv rejects '..' and absolute rel paths (rc 1, nothing escapes the tree)" $?
 cfg --remove-section copyenv
+
+# --- copyenv --configure -------------------------------------------------------
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    out=$(copyenv --configure "$ENVSRC" .env apps/api/.env 2>&1) || exit 1
+    echo "$out" | grep -qF "Configured:" || exit 2
+    echo "$out" | grep -q "SECRET" && exit 3 # never print file contents
+    [[ "$(cfg --get copyenv.source)" == "$ENVSRC" ]] || exit 4
+    [[ "$(cfg --get-all copyenv.file)" == "$(printf '%s\n' .env apps/api/.env)" ]] || exit 5
+    cd "$ROOT" || exit 9
+    newtree feat/env-cfg >/dev/null 2>&1 || exit 6
+    [[ "$(cat "$ROOT/feat-env-cfg/.env")" == "SECRET=one" ]] || exit 7
+    [[ "$(cat "$ROOT/feat-env-cfg/apps/api/.env")" == "SECRET=two" ]] || exit 8
+)
+check_rc "copyenv --configure with named files writes config; newtree then provisions" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure "$ENVSRC" >/dev/null 2>&1 || exit 1
+    [[ "$(cfg --get copyenv.source)" == "$ENVSRC" ]] || exit 2
+    [[ "$(cfg --get-all copyenv.file)" == "$(printf '%s\n' .env apps/api/.env 'local settings.env')" ]] || exit 3
+)
+check_rc "copyenv --configure with no files discovers all files (nested, spaces), sorted" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure "$ENVSRC" >/dev/null 2>&1 || exit 1
+    copyenv --configure "$ENVSRC" .env >/dev/null 2>&1 || exit 2
+    [[ "$(cfg --get-all copyenv.source)" == "$ENVSRC" ]] || exit 3 # single value, not duplicated
+    [[ "$(cfg --get-all copyenv.file)" == ".env" ]] || exit 4      # old entries gone, no duplicates
+)
+check_rc "re-running copyenv --configure fully replaces the previous config" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure "$TMPROOT/no-such-dir" >/dev/null 2>&1 && exit 1
+    mkdir -p "$TMPROOT/empty-src"
+    copyenv --configure "$TMPROOT/empty-src" >/dev/null 2>&1 && exit 2 # zero files discovered
+    cfg --get copyenv.source >/dev/null 2>&1 && exit 3 # nothing was written
+    exit 0
+)
+check_rc "copyenv --configure errors on a missing or empty source dir, writes nothing" $?
+
+cfg copyenv.source "$TMPROOT/previous-src"
+cfg --add copyenv.file "previous.env"
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure "$ENVSRC" .env no-such.env >/dev/null 2>&1 && exit 1
+    [[ "$(cfg --get copyenv.source)" == "$TMPROOT/previous-src" ]] || exit 2
+    [[ "$(cfg --get-all copyenv.file)" == "previous.env" ]] || exit 3
+    exit 0
+)
+check_rc "copyenv --configure with a missing named file errors, existing config untouched" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure "$ENVSRC" "../escape.env" >/dev/null 2>&1 && exit 1 # source exists; reject anyway
+    copyenv --configure "$ENVSRC" "$TMPROOT/abs.env" >/dev/null 2>&1 && exit 2
+    cfg --get copyenv.source >/dev/null 2>&1 && exit 3 # nothing was written
+    exit 0
+)
+check_rc "copyenv --configure rejects '..' and absolute file paths, writes nothing" $?
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure --force "$ENVSRC" >/dev/null 2>&1 && exit 1
+    copyenv --force --configure "$ENVSRC" >/dev/null 2>&1 && exit 2
+    copyenv --configure --list "$ENVSRC" >/dev/null 2>&1 && exit 3
+    copyenv feat-env-off --configure "$ENVSRC" >/dev/null 2>&1 && exit 4
+    copyenv --configure >/dev/null 2>&1 && exit 5 # source dir is required
+    cfg --get copyenv.source >/dev/null 2>&1 && exit 6
+    exit 0
+)
+check_rc "copyenv --configure excludes --force/--list/worktree name; missing source dir is a usage error" $?
 
 # --- setup.sh / teardown.sh ----------------------------------------------------
 
