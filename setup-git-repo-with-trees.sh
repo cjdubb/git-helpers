@@ -89,4 +89,14 @@ cd "$TREES_DIR"
 git --git-dir=.bare config remote.origin.fetch "+refs/heads/*:refs/remotes/origin/*"
 git --git-dir=.bare fetch origin
 
+# Unshallow if needed: a shallow bare repo causes git blame to attribute every
+# line to the boundary commit and breaks git bisect. The initial clone above is
+# full-depth, but external tools (manual `git fetch --depth=N`, misconfigured
+# scripts) can convert the repo back to shallow. Re-running setup recovers.
+if [[ -f .bare/shallow ]]; then
+    print_warning "Bare repo is shallow; unshallowing so git blame/bisect work..."
+    git --git-dir=.bare fetch --unshallow origin
+    print_success "Bare repo unshallowed"
+fi
+
 print_info "Bare repository configured at: $TREES_DIR"

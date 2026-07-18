@@ -376,6 +376,21 @@ check_rc "copyenv --configure rejects '..' and absolute file paths, writes nothi
 )
 check_rc "copyenv --configure excludes --force/--list/worktree name; missing source dir is a usage error" $?
 
+# --- setup-git-repo-with-trees.sh shallow recovery -----------------------------
+# A shallow bare repo breaks git blame/bisect. The initial clone is full-depth,
+# but external tools can convert it back to shallow; re-running setup recovers.
+
+(
+    SHALLOW_ROOT="$TMPROOT/trees-shallow"
+    "$REPO_DIR/setup-git-repo-with-trees.sh" "$SHALLOW_ROOT" "$ORIGIN" >/dev/null 2>&1 || exit 1
+    [[ ! -f "$SHALLOW_ROOT/.bare/shallow" ]] || exit 2 # full-depth clone to start
+    git --git-dir="$SHALLOW_ROOT/.bare" fetch --depth=1 origin >/dev/null 2>&1 || exit 3
+    [[ -f "$SHALLOW_ROOT/.bare/shallow" ]] || exit 4 # now shallow
+    "$REPO_DIR/setup-git-repo-with-trees.sh" "$SHALLOW_ROOT" "$ORIGIN" >/dev/null 2>&1 || exit 5
+    [[ ! -f "$SHALLOW_ROOT/.bare/shallow" ]] || exit 6 # re-run unshallowed it
+)
+check_rc "setup re-run unshallows a shallow bare repo" $?
+
 # --- setup.sh / teardown.sh ----------------------------------------------------
 
 RC="$TMPROOT/rc"
