@@ -79,6 +79,72 @@ check_rc "newtree navigates to an already-existing worktree (from a sibling)" $?
 )
 check_rc "newtree errors outside a worktree root" $?
 
+# --- newtree default-branch resolution ---------------------------------------
+# Dedicated fixture: origin2's default branch is main, plus a master branch
+# left at an older commit, so assertions can tell exactly which start point a
+# new branch came from. Each root below gets refs/remotes/origin/HEAD cleared
+# and its remote URL broken (simulating offline with no cached remote HEAD),
+# so resolution has to go past the cached-symref and set-head steps.
+
+ORIGIN2="$TMPROOT/origin2.git"
+git init --bare -b main "$ORIGIN2" >/dev/null
+SEED2="$TMPROOT/seed2"
+git init -q -b main "$SEED2"
+git -C "$SEED2" -c user.email=t@t -c user.name=t commit -q --allow-empty -m first
+git -C "$SEED2" branch master
+git -C "$SEED2" -c user.email=t@t -c user.name=t commit -q --allow-empty -m second
+git -C "$SEED2" remote add origin "$ORIGIN2"
+git -C "$SEED2" push -q origin main master
+MAIN_TIP=$(git --git-dir="$ORIGIN2" rev-parse main)
+MASTER_TIP=$(git --git-dir="$ORIGIN2" rev-parse master)
+
+OFFLINE_ROOT="$TMPROOT/trees-offline"
+FALLBACK_ROOT="$TMPROOT/trees-fallback"
+for r in "$OFFLINE_ROOT" "$FALLBACK_ROOT"; do
+    "$REPO_DIR/setup-git-repo-with-trees.sh" "$r" "$ORIGIN2" >/dev/null 2>&1
+    git --git-dir="$r/.bare" symbolic-ref --delete refs/remotes/origin/HEAD 2>/dev/null # tolerates it not existing
+    git --git-dir="$r/.bare" remote set-url origin "$TMPROOT/no-such-origin.git"
+done
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$OFFLINE_ROOT" || exit 9
+    newtree feat/offline >/dev/null 2>&1 || exit 1
+    [[ "$PWD" == "$OFFLINE_ROOT/feat-offline" ]] || exit 2
+    [[ "$(git branch --show-current)" == "feat/offline" ]] || exit 3
+    [[ "$(git rev-parse HEAD)" == "$MAIN_TIP" ]] || exit 4
+)
+check_rc "newtree offline with no origin/HEAD branches from the repo's own default branch" $?
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    git --git-dir="$OFFLINE_ROOT/.bare" update-ref -d refs/remotes/origin/main || exit 9
+    git --git-dir="$OFFLINE_ROOT/.bare" update-ref -d refs/remotes/origin/master || exit 9
+    cd "$OFFLINE_ROOT" || exit 9
+    newtree feat/offline-local >/dev/null 2>&1 || exit 1
+    [[ "$(git branch --show-current)" == "feat/offline-local" ]] || exit 2
+    [[ "$(git rev-parse HEAD)" == "$MAIN_TIP" ]] || exit 3
+)
+check_rc "newtree offline without remote-tracking refs branches from the local default branch" $?
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    git --git-dir="$FALLBACK_ROOT/.bare" update-ref --no-deref HEAD "$MAIN_TIP" || exit 9
+    cd "$FALLBACK_ROOT" || exit 9
+    newtree feat/fallback >/dev/null 2>&1 || exit 1
+    [[ "$(git rev-parse HEAD)" == "$MASTER_TIP" ]] || exit 2
+)
+check_rc "newtree offline with a detached bare HEAD still falls back to origin/master" $?
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    git --git-dir="$FALLBACK_ROOT/.bare" symbolic-ref HEAD refs/heads/unborn || exit 9
+    cd "$FALLBACK_ROOT" || exit 9
+    newtree feat/fallback-unborn >/dev/null 2>&1 || exit 1
+    [[ "$(git rev-parse HEAD)" == "$MASTER_TIP" ]] || exit 2
+)
+check_rc "newtree offline with an unborn bare HEAD still falls back to origin/master" $?
+
 # --- rmtree ------------------------------------------------------------------
 
 (
