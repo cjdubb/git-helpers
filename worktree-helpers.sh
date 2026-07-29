@@ -53,7 +53,10 @@ __wt_find_root() {
 #   (a) refs/remotes/origin/HEAD if already cached (offline, no network call);
 #   (b) otherwise `git remote set-head origin --auto` (one network call that
 #       caches the answer for next time), then re-read;
-#   (c) final fallback to origin/master, with a warning on stderr.
+#   (c) otherwise the bare repo's own HEAD, recorded at clone time — emitted
+#       as origin/<branch> when that remote-tracking ref exists, else as the
+#       local branch; skipped when HEAD is detached or unborn;
+#   (d) final fallback to origin/master, with a warning on stderr.
 # Prints the ref to stdout; keep all other output off stdout so callers can
 # capture the result via command substitution.
 __wt_default_branch_ref() {
@@ -69,6 +72,23 @@ __wt_default_branch_ref() {
     if [[ -n "$ref" ]]; then
         echo "$ref"
         return 0
+    fi
+    # Neither cached nor fetchable; fall back to the bare repo's own HEAD,
+    # which clone pointed at the remote's default branch. Emit whichever form
+    # of that branch resolves (remote-tracking ref first, then the local
+    # branch); a detached or unborn HEAD matches neither and drops through to
+    # the final fallback.
+    local head_branch
+    head_branch=$(git --git-dir="$git_dir" symbolic-ref --short HEAD 2>/dev/null)
+    if [[ -n "$head_branch" ]]; then
+        if git --git-dir="$git_dir" rev-parse --verify "refs/remotes/origin/$head_branch" &>/dev/null; then
+            echo "origin/$head_branch"
+            return 0
+        fi
+        if git --git-dir="$git_dir" rev-parse --verify "refs/heads/$head_branch" &>/dev/null; then
+            echo "$head_branch"
+            return 0
+        fi
     fi
     __wt_log_warn "Could not resolve origin's default branch; falling back to origin/master" >&2
     echo "origin/master"

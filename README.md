@@ -76,7 +76,8 @@ newtree feat/my-feature
 - Checks out an existing `origin/<branch>` if it exists (setting upstream).
 - Falls back to a slash/dash match (e.g. `user-feature` → `user/feature`).
 - Otherwise creates a new branch from the remote's default branch (resolved
-  from `origin/HEAD`, falling back to `origin/master`).
+  from `origin/HEAD`, then the bare clone's own `HEAD`, falling back to
+  `origin/master`).
 - Creates the worktree directly under the root, as a sibling of the other
   worktrees, with slashes replaced by dashes (`feat/my-feature` →
   `feat-my-feature/`), and `cd`s you into it.
@@ -158,4 +159,6 @@ stays inside it, so you can fix the config or source files and re-run
   resolves it from `refs/remotes/origin/HEAD` (running `git remote set-head
   origin --auto` once to populate it if needed), so `main`, `master`, or any
   other default works automatically. If it cannot be resolved (e.g. offline
-  with no cached value), it falls back to `origin/master` with a warning.
+  with no cached value), it uses the bare repo's own `HEAD` (recorded at
+  clone time), and only if that is detached or unborn falls back to
+  `origin/master` with a warning.
