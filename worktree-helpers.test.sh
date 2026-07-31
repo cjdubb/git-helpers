@@ -608,6 +608,27 @@ cfg --remove-section copyenv
 )
 check_rc "copyenv --help documents the granular config flags" $?
 
+# The config subcommands touch the shared .bare config, not a working tree, so
+# they work at the root — including before any worktree exists, which is the
+# only place you can stand right after cloneBareRepo. The copy path still needs
+# a worktree (covered above), so these two differ on purpose.
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    FRESH="$TMPROOT/trees-fresh"
+    "$REPO_DIR/setup-git-repo-with-trees.sh" "$FRESH" "$ORIGIN" >/dev/null 2>&1 || exit 1
+    fcfg() { git --git-dir="$FRESH/.bare" config "$@"; }
+    cd "$FRESH" || exit 9
+    copyenv --configure "$ENVSRC" .env >/dev/null 2>&1 || exit 2   # no worktree exists yet
+    copyenv --add-file "apps/api/.env" >/dev/null 2>&1 || exit 3
+    copyenv --list >/dev/null 2>&1 && exit 4  # the copy path still needs a worktree
+    [[ "$(fcfg --get-all copyenv.file)" == "$(printf '%s\n' .env apps/api/.env)" ]] || exit 5
+    newtree feat/from-root >/dev/null 2>&1 || exit 6               # first worktree is already provisioned
+    [[ "$(cat "$FRESH/feat-from-root/.env")" == "SECRET=one" ]] || exit 7
+    [[ "$(cat "$FRESH/feat-from-root/apps/api/.env")" == "SECRET=two" ]] || exit 8
+    exit 0
+)
+check_rc "copyenv config subcommands work at the root, before any worktree exists" $?
+
 # --- setup-git-repo-with-trees.sh shallow recovery -----------------------------
 # A shallow bare repo breaks git blame/bisect. The initial clone is full-depth,
 # but external tools can convert it back to shallow; re-running setup recovers.

@@ -113,8 +113,11 @@ gitignored per-worktree file — local tool or editor config such as
 `docker-compose.override.yml`, a local certificate. `copyenv` seeds them from
 one source directory you keep outside the repo.
 
-Configure it once per repo, from inside any of its worktrees — the config
-lives in the shared `.bare` repo, so every worktree sees it:
+Configure it once per repo, from the root or from anywhere inside one of its
+worktrees — the config lives in the shared `.bare` repo, so every worktree
+sees it. Configuring at the root right after `cloneBareRepo`, before any
+worktree exists, is the useful order: the first `newtree` is then already
+provisioned.
 
 ```bash
 copyenv --configure ~/env-files/myproject .env apps/api/.env  # these files

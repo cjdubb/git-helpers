@@ -591,8 +591,10 @@ __wt_copyenv_usage() {
 
 # Copy the repo's configured untracked files into a worktree. Run from inside a
 # worktree with no name (it provisions the one you are standing in), or name
-# a sibling worktree. Configure once per repo, from any of its worktrees (the
-# config lives in the shared .bare repo, so every worktree sees it):
+# a sibling worktree. Configure once per repo, from the root or from anywhere
+# inside one of its worktrees — unlike the copy path, the config subcommands do
+# not need a working tree, so they work at the root before any worktree exists
+# (the config lives in the shared .bare repo, so every worktree sees it):
 #
 #     copyenv --configure ~/env-files/myproject .env apps/api/.env
 #     copyenv --configure ~/env-files/myproject    # every file under the dir
