@@ -442,6 +442,193 @@ check_rc "copyenv --configure rejects '..' and absolute file paths, writes nothi
 )
 check_rc "copyenv --configure excludes --force/--list/worktree name; missing source dir is a usage error" $?
 
+# --- copyenv --add-file / --remove-file / --set-source -------------------------
+# The granular mutators amend an existing config in place instead of restating
+# it. Shared invariant with --configure: validate everything first, so a
+# rejected call leaves the previous config byte-for-byte intact.
+
+cfg --remove-section copyenv 2>/dev/null
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure "$ENVSRC" .env >/dev/null 2>&1 || exit 1
+    out=$(copyenv --add-file "apps/api/.env" 2>&1) || exit 2
+    echo "$out" | grep -q "SECRET" && exit 3 # never print file contents
+    [[ "$(cfg --get-all copyenv.file)" == "$(printf '%s\n' .env apps/api/.env)" ]] || exit 4
+    [[ "$(cfg --get copyenv.source)" == "$ENVSRC" ]] || exit 5 # source untouched
+)
+check_rc "copyenv --add-file appends to the existing config, leaving source and prior entries intact" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure "$ENVSRC" .env >/dev/null 2>&1 || exit 1
+    copyenv --add-file "apps/api/.env" "local settings.env" >/dev/null 2>&1 || exit 2
+    [[ "$(cfg --get-all copyenv.file)" == "$(printf '%s\n' .env apps/api/.env 'local settings.env')" ]] || exit 3
+)
+check_rc "copyenv --add-file takes several paths at once (including one with spaces)" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure "$ENVSRC" .env >/dev/null 2>&1 || exit 1
+    copyenv --add-file .env >/dev/null 2>&1 || exit 2          # already configured: no-op, rc 0
+    [[ "$(cfg --get-all copyenv.file)" == ".env" ]] || exit 3  # not duplicated
+    copyenv --add-file "apps/api/.env" "apps/api/.env" >/dev/null 2>&1 || exit 4 # dupe within one call
+    [[ "$(cfg --get-all copyenv.file)" == "$(printf '%s\n' .env apps/api/.env)" ]] || exit 5
+)
+check_rc "copyenv --add-file is idempotent — re-adding never duplicates an entry" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure "$ENVSRC" .env >/dev/null 2>&1 || exit 1
+    copyenv --add-file "no-such.env" >/dev/null 2>&1 && exit 2   # not under the source dir
+    copyenv --add-file "../escape.env" >/dev/null 2>&1 && exit 3
+    copyenv --add-file "$TMPROOT/abs.env" >/dev/null 2>&1 && exit 4
+    copyenv --add-file .env no-such.env >/dev/null 2>&1 && exit 5 # one bad path fails the batch
+    [[ "$(cfg --get-all copyenv.file)" == ".env" ]] || exit 6     # config untouched throughout
+    exit 0
+)
+check_rc "copyenv --add-file rejects missing, '..' and absolute paths; a bad batch writes nothing" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    out=$(copyenv --add-file .env 2>&1) && exit 1 # no config to grow
+    echo "$out" | grep -qF "copyenv --configure" || exit 2
+    cfg --get copyenv.source >/dev/null 2>&1 && exit 3 # nothing written
+    out=$(copyenv --set-source "$ENVSRC" 2>&1) && exit 4
+    echo "$out" | grep -qF "copyenv --configure" || exit 5
+    cfg --get copyenv.source >/dev/null 2>&1 && exit 6
+    exit 0
+)
+check_rc "copyenv --add-file/--set-source on an unconfigured repo error with a --configure hint" $?
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure "$ENVSRC" .env "apps/api/.env" >/dev/null 2>&1 || exit 1
+    copyenv --remove-file "apps/api/.env" >/dev/null 2>&1 || exit 2
+    [[ "$(cfg --get-all copyenv.file)" == ".env" ]] || exit 3
+    [[ "$(cfg --get copyenv.source)" == "$ENVSRC" ]] || exit 4 # source survives
+)
+check_rc "copyenv --remove-file drops just the named entry" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure "$ENVSRC" .env "apps/api/.env" >/dev/null 2>&1 || exit 1
+    copyenv --remove-file "never-configured.env" >/dev/null 2>&1 && exit 2 # typo must not no-op
+    copyenv --remove-file .env "never-configured.env" >/dev/null 2>&1 && exit 3
+    [[ "$(cfg --get-all copyenv.file)" == "$(printf '%s\n' .env apps/api/.env)" ]] || exit 4
+    exit 0
+)
+check_rc "copyenv --remove-file rejects an entry that was never configured, writes nothing" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure "$ENVSRC" .env "apps/api/.env" >/dev/null 2>&1 || exit 1
+    out=$(copyenv --remove-file .env "apps/api/.env" 2>&1) && exit 2 # would empty the list
+    echo "$out" | grep -qF -- "--configure" || exit 3               # points at the way out
+    [[ "$(cfg --get-all copyenv.file)" == "$(printf '%s\n' .env apps/api/.env)" ]] || exit 4
+    copyenv --remove-file .env >/dev/null 2>&1 || exit 5
+    copyenv --remove-file "apps/api/.env" >/dev/null 2>&1 && exit 6 # last one standing
+    [[ "$(cfg --get-all copyenv.file)" == "apps/api/.env" ]] || exit 7
+    exit 0
+)
+check_rc "copyenv --remove-file refuses to remove the last entry (no source-with-no-files state)" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    ALT="$TMPROOT/env-alt"
+    mkdir -p "$ALT/apps/api"
+    echo "SECRET=alt-one" > "$ALT/.env"
+    echo "SECRET=alt-two" > "$ALT/apps/api/.env"
+    copyenv --configure "$ENVSRC" .env "apps/api/.env" >/dev/null 2>&1 || exit 1
+    copyenv --set-source "$ALT" >/dev/null 2>&1 || exit 2
+    [[ "$(cfg --get copyenv.source)" == "$ALT" ]] || exit 3
+    [[ "$(cfg --get-all copyenv.file)" == "$(printf '%s\n' .env apps/api/.env)" ]] || exit 4 # list kept
+    cd "$ROOT" || exit 9
+    newtree feat/env-alt >/dev/null 2>&1 || exit 5
+    [[ "$(cat "$ROOT/feat-env-alt/.env")" == "SECRET=alt-one" ]] || exit 6 # copies from the new dir
+)
+check_rc "copyenv --set-source repoints the config, keeps the file list, and newtree follows it" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    PARTIAL="$TMPROOT/env-partial"
+    mkdir -p "$PARTIAL"
+    echo "SECRET=only-one" > "$PARTIAL/.env" # lacks apps/api/.env
+    copyenv --configure "$ENVSRC" .env "apps/api/.env" >/dev/null 2>&1 || exit 1
+    copyenv --set-source "$PARTIAL" >/dev/null 2>&1 && exit 2 # would strand a configured file
+    copyenv --set-source "$TMPROOT/no-such-dir" >/dev/null 2>&1 && exit 3
+    [[ "$(cfg --get copyenv.source)" == "$ENVSRC" ]] || exit 4 # untouched
+    exit 0
+)
+check_rc "copyenv --set-source refuses a dir missing a configured file, or a missing dir" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --configure "$ENVSRC" .env >/dev/null 2>&1 || exit 1
+    copyenv --add-file --remove-file .env >/dev/null 2>&1 && exit 2 # two modes at once
+    copyenv --configure --set-source "$ENVSRC" >/dev/null 2>&1 && exit 3
+    copyenv --add-file --force .env >/dev/null 2>&1 && exit 4
+    copyenv --add-file --list .env >/dev/null 2>&1 && exit 5
+    copyenv --add-file >/dev/null 2>&1 && exit 6            # no paths given
+    copyenv --remove-file >/dev/null 2>&1 && exit 7
+    copyenv --set-source >/dev/null 2>&1 && exit 8          # no dir given
+    copyenv --set-source "$ENVSRC" "$TMPROOT" >/dev/null 2>&1 && exit 9  # two dirs
+    [[ "$(cfg --get-all copyenv.file)" == ".env" ]] || exit 10
+    exit 0
+)
+check_rc "copyenv config modes are mutually exclusive and reject --force/--list and bad arity" $?
+cfg --remove-section copyenv
+
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    cd "$ROOT/feat-existing" || exit 9
+    copyenv --help 2>&1 | grep -qF -- "--add-file" || exit 1
+    copyenv --help 2>&1 | grep -qF -- "--remove-file" || exit 2
+    copyenv --help 2>&1 | grep -qF -- "--set-source" || exit 3
+    exit 0
+)
+check_rc "copyenv --help documents the granular config flags" $?
+
+# The config subcommands touch the shared .bare config, not a working tree, so
+# they work at the root — including before any worktree exists, which is the
+# only place you can stand right after cloneBareRepo. The copy path still needs
+# a worktree (covered above), so these two differ on purpose.
+(
+    source "$REPO_DIR/worktree-helpers.sh"
+    FRESH="$TMPROOT/trees-fresh"
+    "$REPO_DIR/setup-git-repo-with-trees.sh" "$FRESH" "$ORIGIN" >/dev/null 2>&1 || exit 1
+    fcfg() { git --git-dir="$FRESH/.bare" config "$@"; }
+    cd "$FRESH" || exit 9
+    copyenv --configure "$ENVSRC" .env >/dev/null 2>&1 || exit 2   # no worktree exists yet
+    copyenv --add-file "apps/api/.env" >/dev/null 2>&1 || exit 3
+    copyenv --list >/dev/null 2>&1 && exit 4  # the copy path still needs a worktree
+    [[ "$(fcfg --get-all copyenv.file)" == "$(printf '%s\n' .env apps/api/.env)" ]] || exit 5
+    newtree feat/from-root >/dev/null 2>&1 || exit 6               # first worktree is already provisioned
+    [[ "$(cat "$FRESH/feat-from-root/.env")" == "SECRET=one" ]] || exit 7
+    [[ "$(cat "$FRESH/feat-from-root/apps/api/.env")" == "SECRET=two" ]] || exit 8
+    exit 0
+)
+check_rc "copyenv config subcommands work at the root, before any worktree exists" $?
+
 # --- setup-git-repo-with-trees.sh shallow recovery -----------------------------
 # A shallow bare repo breaks git blame/bisect. The initial clone is full-depth,
 # but external tools can convert it back to shallow; re-running setup recovers.
