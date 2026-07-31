@@ -105,7 +105,7 @@ __wt_copyenv_source_dir() {
     echo "${src/#\~/$HOME}"
 }
 
-# Copy the configured env files into a worktree (shared by copyenv and the
+# Copy the configured untracked files into a worktree (shared by copyenv and the
 # newtree hook). Usage: __wt_copyenv_run <root> <worktree_dir> <force:0|1>
 # <list:0|1>. Reads copyenv.file entries from <root>/.bare config; each value
 # is a path relative to BOTH the source dir and the worktree. list=1 prints
@@ -188,6 +188,93 @@ __wt_copyenv_run() {
     return "$fail"
 }
 
+# Validate one copyenv.file relative path: non-empty, not absolute, no '..'
+# segments. Prints the specific rejection and returns 1. Shared by every config
+# mutator so their rules cannot drift apart.
+__wt_copyenv_validate_rel() {
+    case "$1" in
+        '')
+            __wt_log_error "copyenv: empty file path"
+            return 1
+            ;;
+        /*)
+            __wt_log_error "copyenv: absolute paths are not allowed: $1"
+            return 1
+            ;;
+        ..|../*|*/../*|*/..)
+            __wt_log_error "copyenv: '..' segments are not allowed: $1"
+            return 1
+            ;;
+    esac
+    return 0
+}
+
+# Return 0 if <list> (newline-separated, $1) contains the exact line <value>
+# ($2). Used to keep --add-file idempotent and to reject --remove-file for an
+# entry that was never configured.
+__wt_copyenv_list_has() {
+    local line
+    while IFS= read -r line; do
+        [[ "$line" == "$2" ]] && return 0
+    done <<< "$1"
+    return 1
+}
+
+# Render a newline-separated list as a comma-separated one for display.
+__wt_copyenv_list_join() {
+    local line out=""
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        if [[ -z "$out" ]]; then out="$line"; else out="$out, $line"; fi
+    done <<< "$1"
+    echo "$out"
+}
+
+# Replace the repo's copyenv.file entries with <files> ($2, newline-separated).
+# Callers validate first; this reports only write failures. Sole owner of the
+# unset-then-add sequence, so --configure/--add-file/--remove-file all leave
+# the key in the same shape (no duplicates, no stale entries).
+__wt_copyenv_write_files() {
+    local root="$1"
+    local rel
+    git --git-dir="$root/.bare" config --unset-all copyenv.file 2>/dev/null # tolerates the key not existing
+    while IFS= read -r rel; do
+        [[ -n "$rel" ]] || continue
+        if ! git --git-dir="$root/.bare" config --add copyenv.file "$rel"; then
+            __wt_log_error "copyenv: failed to write copyenv.file entry: $rel"
+            return 1
+        fi
+    done <<< "$2"
+    return 0
+}
+
+# Print the repo's current copyenv config under a <label> ($2) heading, in the
+# same shape --configure has always used. Paths only, never file contents.
+__wt_copyenv_report() {
+    local root="$1"
+    echo "$2:"
+    echo "  source: $(git --git-dir="$root/.bare" config --get copyenv.source 2>/dev/null)"
+    echo "  files:  $(__wt_copyenv_list_join "$(git --git-dir="$root/.bare" config --get-all copyenv.file 2>/dev/null)")"
+}
+
+# Resolve a copyenv source dir argument to an absolute path, tilde-expanded.
+# Prints the absolute path; returns 1 with a specific error if it is missing or
+# unresolvable. Storing it absolute is what makes the config work from any
+# worktree and any cwd.
+__wt_copyenv_resolve_source() {
+    local src_dir="${1/#\~/$HOME}"
+    if [[ ! -d "$src_dir" ]]; then
+        __wt_log_error "copyenv: source directory does not exist: $src_dir"
+        return 1
+    fi
+    local abs_dir
+    if ! abs_dir=$(cd "$src_dir" 2>/dev/null && pwd); then
+        __wt_log_error "copyenv: cannot resolve source directory: $src_dir"
+        return 1
+    fi
+    echo "$abs_dir"
+}
+
 # Validate and write the repo's copyenv config (used by copyenv --configure).
 # Usage: __wt_copyenv_configure <root> <source-dir> <rel-files>. <rel-files>
 # is a newline-separated list; empty means "discover every file under the
@@ -201,36 +288,13 @@ __wt_copyenv_run() {
 # never file contents.
 __wt_copyenv_configure() {
     local root="$1"
-    local src_dir="${2/#\~/$HOME}"
     local files="$3"
-    if [[ ! -d "$src_dir" ]]; then
-        __wt_log_error "copyenv: source directory does not exist: $src_dir"
-        return 1
-    fi
-    # Store an absolute path so the config works from any worktree and cwd.
-    local abs_dir
-    if ! abs_dir=$(cd "$src_dir" 2>/dev/null && pwd); then
-        __wt_log_error "copyenv: cannot resolve source directory: $src_dir"
-        return 1
-    fi
-    src_dir="$abs_dir"
+    local src_dir
+    src_dir=$(__wt_copyenv_resolve_source "$2") || return 1
     local rel
     if [[ -n "$files" ]]; then
         while IFS= read -r rel; do
-            case "$rel" in
-                '')
-                    __wt_log_error "copyenv: empty file path"
-                    return 1
-                    ;;
-                /*)
-                    __wt_log_error "copyenv: absolute paths are not allowed: $rel"
-                    return 1
-                    ;;
-                ..|../*|*/../*|*/..)
-                    __wt_log_error "copyenv: '..' segments are not allowed: $rel"
-                    return 1
-                    ;;
-            esac
+            __wt_copyenv_validate_rel "$rel" || return 1
             if [[ ! -f "$src_dir/$rel" ]]; then
                 __wt_log_error "copyenv: not a file under the source dir: $src_dir/$rel"
                 return 1
@@ -248,23 +312,137 @@ __wt_copyenv_configure() {
         __wt_log_error "copyenv: failed to write copyenv.source"
         return 1
     fi
-    git --git-dir="$root/.bare" config --unset-all copyenv.file 2>/dev/null # tolerates the key not existing
-    local file_list=""
+    __wt_copyenv_write_files "$root" "$files" || return 1
+    __wt_copyenv_report "$root" "Configured"
+    echo "newtree now provisions new worktrees automatically; run copyenv to fill existing ones."
+}
+
+# Add file entries to an EXISTING copyenv config (copyenv --add-file). This
+# grows a config; it never creates one, so an unconfigured repo is redirected
+# to --configure. Each path is validated and must exist under the configured
+# source dir; a path already configured is reported and skipped rather than
+# added twice (git config --add would happily duplicate it). Everything is
+# validated BEFORE anything is written, so a failing run leaves the existing
+# config completely untouched.
+__wt_copyenv_add_files() {
+    local root="$1"
+    local src_dir
+    if ! src_dir=$(__wt_copyenv_source_dir "$root"); then
+        __wt_log_error "copyenv: no config to add to (copyenv.source is unset). Create one first with:"
+        echo "  copyenv --configure <source-dir> [rel-file ...]"
+        return 1
+    fi
+    if [[ ! -d "$src_dir" ]]; then
+        __wt_log_error "copyenv: source directory does not exist: $src_dir"
+        return 1
+    fi
+    local existing
+    existing=$(git --git-dir="$root/.bare" config --get-all copyenv.file 2>/dev/null)
+    local rel added="" skipped=""
     while IFS= read -r rel; do
-        if ! git --git-dir="$root/.bare" config --add copyenv.file "$rel"; then
-            __wt_log_error "copyenv: failed to write copyenv.file entry: $rel"
+        [[ -n "$rel" ]] || continue
+        __wt_copyenv_validate_rel "$rel" || return 1
+        if [[ ! -f "$src_dir/$rel" ]]; then
+            __wt_log_error "copyenv: not a file under the source dir: $src_dir/$rel"
             return 1
         fi
-        if [[ -z "$file_list" ]]; then
-            file_list="$rel"
-        else
-            file_list="$file_list, $rel"
+        # Dedupe against what is configured AND against earlier args in this
+        # same call, so `--add-file x x` adds one entry, not two.
+        if __wt_copyenv_list_has "$existing" "$rel" || __wt_copyenv_list_has "$added" "$rel"; then
+            skipped="$skipped$rel"$'\n'
+            continue
         fi
-    done <<< "$files"
-    echo "Configured:"
-    echo "  source: $src_dir"
-    echo "  files:  $file_list"
-    echo "newtree now provisions new worktrees automatically; run copyenv to fill existing ones."
+        added="$added$rel"$'\n'
+    done <<< "$2"
+    if [[ -n "$skipped" ]]; then
+        __wt_log_warn "copyenv: already configured, skipping: $(__wt_copyenv_list_join "$skipped")"
+    fi
+    if [[ -z "$added" ]]; then
+        echo "copyenv: nothing to add; the config is unchanged."
+        return 0
+    fi
+    __wt_copyenv_write_files "$root" "$existing"$'\n'"${added%$'\n'}" || return 1
+    __wt_copyenv_report "$root" "Updated"
+    echo "Run copyenv (or copyenv --force) to push the added files into existing worktrees."
+}
+
+# Drop file entries from the copyenv config (copyenv --remove-file). Every
+# named path must currently be configured — a silent no-op would hide a typo.
+# Refuses to remove the last entry: copyenv.source set with zero files is the
+# exact broken state the copy path already errors on, so it is not a state this
+# command will hand you. Validated in full before anything is written.
+__wt_copyenv_remove_files() {
+    local root="$1"
+    if ! __wt_copyenv_source_dir "$root" >/dev/null; then
+        __wt_log_error "copyenv: not configured for this repo; there is nothing to remove"
+        return 1
+    fi
+    local existing
+    existing=$(git --git-dir="$root/.bare" config --get-all copyenv.file 2>/dev/null)
+    if [[ -z "$existing" ]]; then
+        __wt_log_error "copyenv: no files are configured; there is nothing to remove"
+        return 1
+    fi
+    local rel removing=""
+    while IFS= read -r rel; do
+        [[ -n "$rel" ]] || continue
+        __wt_copyenv_validate_rel "$rel" || return 1
+        if ! __wt_copyenv_list_has "$existing" "$rel"; then
+            __wt_log_error "copyenv: not currently configured: $rel"
+            return 1
+        fi
+        removing="$removing$rel"$'\n'
+    done <<< "$2"
+    local line remaining=""
+    while IFS= read -r line; do
+        [[ -n "$line" ]] || continue
+        __wt_copyenv_list_has "$removing" "$line" && continue
+        remaining="$remaining$line"$'\n'
+    done <<< "$existing"
+    if [[ -z "$remaining" ]]; then
+        __wt_log_error "copyenv: refusing to remove the last entry — a source dir with no files is an unusable config."
+        echo "  To point the repo somewhere else:  copyenv --configure <source-dir> [rel-file ...]"
+        echo "  To drop copyenv for this repo:     git --git-dir=$root/.bare config --remove-section copyenv"
+        return 1
+    fi
+    __wt_copyenv_write_files "$root" "${remaining%$'\n'}" || return 1
+    __wt_copyenv_report "$root" "Updated"
+    echo "Files already copied into existing worktrees are left where they are."
+}
+
+# Repoint an EXISTING copyenv config at a different source dir
+# (copyenv --set-source), keeping the file list. Every configured file must
+# exist under the new dir, so the repo cannot be repointed into a config that
+# would fail on the next newtree. Validated before anything is written.
+__wt_copyenv_set_source() {
+    local root="$1"
+    if ! __wt_copyenv_source_dir "$root" >/dev/null; then
+        __wt_log_error "copyenv: no config to repoint (copyenv.source is unset). Create one first with:"
+        echo "  copyenv --configure <source-dir> [rel-file ...]"
+        return 1
+    fi
+    local src_dir
+    src_dir=$(__wt_copyenv_resolve_source "$2") || return 1
+    local existing
+    existing=$(git --git-dir="$root/.bare" config --get-all copyenv.file 2>/dev/null)
+    if [[ -z "$existing" ]]; then
+        __wt_log_error "copyenv: no files are configured; use --configure to set the source and files together"
+        return 1
+    fi
+    local rel
+    while IFS= read -r rel; do
+        [[ -n "$rel" ]] || continue
+        if [[ ! -f "$src_dir/$rel" ]]; then
+            __wt_log_error "copyenv: configured file is not under the new source dir: $src_dir/$rel"
+            return 1
+        fi
+    done <<< "$existing"
+    if ! git --git-dir="$root/.bare" config --replace-all copyenv.source "$src_dir"; then
+        __wt_log_error "copyenv: failed to write copyenv.source"
+        return 1
+    fi
+    __wt_copyenv_report "$root" "Updated"
+    echo "Run copyenv --force to refresh existing worktrees from the new source."
 }
 
 # Create a new worktree with branch, then cd into it. Run from the worktree
@@ -388,7 +566,30 @@ rmtree() {
     fi
 }
 
-# Copy the repo's configured env files into a worktree. Run from inside a
+# Reject a second, different config-mode flag ($1 = mode already selected,
+# $2 = mode being requested) rather than silently letting the last one win.
+# Validation only: the caller assigns the mode, so this stays a plain function
+# with no reliance on assigning into its caller's locals.
+__wt_copyenv_check_mode() {
+    if [[ -n "$1" && "$1" != "$2" ]]; then
+        __wt_log_error "copyenv: --$2 cannot be combined with --$1"
+        __wt_copyenv_usage
+        return 1
+    fi
+    return 0
+}
+
+# Print copyenv's usage block. Shared by --help and every usage error so the
+# two cannot drift.
+__wt_copyenv_usage() {
+    echo "Usage: copyenv [--force] [--list] [worktree-name]"
+    echo "       copyenv --configure <source-dir> [rel-file ...]"
+    echo "       copyenv --add-file <rel-file> [rel-file ...]"
+    echo "       copyenv --remove-file <rel-file> [rel-file ...]"
+    echo "       copyenv --set-source <source-dir>"
+}
+
+# Copy the repo's configured untracked files into a worktree. Run from inside a
 # worktree with no name (it provisions the one you are standing in), or name
 # a sibling worktree. Configure once per repo, from any of its worktrees (the
 # config lives in the shared .bare repo, so every worktree sees it):
@@ -396,30 +597,39 @@ rmtree() {
 #     copyenv --configure ~/env-files/myproject .env apps/api/.env
 #     copyenv --configure ~/env-files/myproject    # every file under the dir
 #
-# Re-running --configure replaces the previous configuration. (Under the hood
-# it stores a copyenv.source key plus multi-valued copyenv.file keys in
-# <root>/.bare/config, scriptable with plain `git config` if you prefer.)
-# newtree runs the copy automatically after creating a worktree when
-# configured.
+# --configure sets the whole config at once, replacing any previous one. To
+# amend a config in place instead of restating it, use the granular forms:
+#
+#     copyenv --add-file .claude/settings.local.json
+#     copyenv --remove-file apps/api/.env
+#     copyenv --set-source ~/env-files/renamed
+#
+# (Under the hood the config is a copyenv.source key plus multi-valued
+# copyenv.file keys in <root>/.bare/config, scriptable with plain `git config`
+# if you prefer.) newtree runs the copy automatically after creating a worktree
+# when configured.
 copyenv() {
     local force=0
     local list=0
-    local configure=0
+    local mode=""
     local worktree_name=""
     local cfg_source=""
     local cfg_files=""
     while [[ $# -gt 0 ]]; do
         case "$1" in
             -h|--help)
-                echo "Usage: copyenv [--force] [--list] [worktree-name]"
-                echo "       copyenv --configure <source-dir> [rel-file ...]"
-                echo "Copies the repo's configured env files into a worktree (the current one by default)."
-                echo "  --force      overwrite files that already exist in the worktree"
-                echo "  --list       show the configured mappings without copying"
-                echo "  --configure  set (replace) the repo's copyenv config: the source dir plus"
-                echo "               the named files, or every file under the dir if none are named"
+                __wt_copyenv_usage
+                echo "Copies the repo's configured untracked files into a worktree (the current one by default)."
+                echo "  --force        overwrite files that already exist in the worktree"
+                echo "  --list         show the configured mappings without copying"
+                echo "  --configure    set (replace) the whole config: the source dir plus the named"
+                echo "                 files, or every file under the dir if none are named"
+                echo "  --add-file     add files to the existing config, leaving the rest in place"
+                echo "  --remove-file  drop files from the existing config"
+                echo "  --set-source   repoint the existing config at a different source dir"
                 echo "Examples: copyenv feat-my-feature"
                 echo "          copyenv --configure ~/env-files/myproject .env apps/api/.env"
+                echo "          copyenv --add-file .claude/settings.local.json"
                 return 0
                 ;;
             --force)
@@ -429,25 +639,53 @@ copyenv() {
                 list=1
                 ;;
             --configure)
-                configure=1
+                __wt_copyenv_check_mode "$mode" configure || return 1
+                mode=configure
+                ;;
+            --add-file)
+                __wt_copyenv_check_mode "$mode" add-file || return 1
+                mode=add-file
+                ;;
+            --remove-file)
+                __wt_copyenv_check_mode "$mode" remove-file || return 1
+                mode=remove-file
+                ;;
+            --set-source)
+                __wt_copyenv_check_mode "$mode" set-source || return 1
+                mode=set-source
                 ;;
             -*)
                 __wt_log_error "unknown option: $1"
-                echo "Usage: copyenv [--force] [--list] [worktree-name]"
-                echo "       copyenv --configure <source-dir> [rel-file ...]"
+                __wt_copyenv_usage
                 return 1
                 ;;
             *)
-                if [[ "$configure" == "1" ]]; then
+                if [[ -n "$mode" ]]; then
                     if [[ -z "$1" ]]; then
                         __wt_log_error "copyenv: empty path argument"
                         return 1
                     fi
-                    if [[ -z "$cfg_source" ]]; then
-                        cfg_source="$1"
-                    else
-                        cfg_files="$cfg_files$1"$'\n'
-                    fi
+                    case "$mode" in
+                        configure)
+                            # First positional is the source dir, the rest files.
+                            if [[ -z "$cfg_source" ]]; then
+                                cfg_source="$1"
+                            else
+                                cfg_files="$cfg_files$1"$'\n'
+                            fi
+                            ;;
+                        set-source)
+                            if [[ -n "$cfg_source" ]]; then
+                                __wt_log_error "copyenv: --set-source takes exactly one source dir"
+                                __wt_copyenv_usage
+                                return 1
+                            fi
+                            cfg_source="$1"
+                            ;;
+                        *)
+                            cfg_files="$cfg_files$1"$'\n'
+                            ;;
+                    esac
                 elif [[ -n "$worktree_name" ]]; then
                     echo "Usage: copyenv [--force] [--list] [worktree-name]"
                     return 1
@@ -459,18 +697,37 @@ copyenv() {
         shift
     done
     local root
-    if [[ "$configure" == "1" ]]; then
+    if [[ -n "$mode" ]]; then
+        # Every config mutator targets the repo, not a worktree, so the copy
+        # flags and a worktree name are all meaningless alongside them.
         if [[ "$force" == "1" || "$list" == "1" || -n "$worktree_name" ]]; then
-            __wt_log_error "--configure cannot be combined with --force, --list, or a worktree name"
-            echo "Usage: copyenv --configure <source-dir> [rel-file ...]"
+            __wt_log_error "--$mode cannot be combined with --force, --list, or a worktree name"
+            __wt_copyenv_usage
             return 1
         fi
-        if [[ -z "$cfg_source" ]]; then
-            echo "Usage: copyenv --configure <source-dir> [rel-file ...]"
-            return 1
-        fi
+        case "$mode" in
+            configure|set-source)
+                if [[ -z "$cfg_source" ]]; then
+                    __wt_log_error "copyenv: --$mode requires a source directory"
+                    __wt_copyenv_usage
+                    return 1
+                fi
+                ;;
+            *)
+                if [[ -z "$cfg_files" ]]; then
+                    __wt_log_error "copyenv: --$mode requires at least one file path"
+                    __wt_copyenv_usage
+                    return 1
+                fi
+                ;;
+        esac
         root=$(__wt_find_root) || return 1
-        __wt_copyenv_configure "$root" "$cfg_source" "${cfg_files%$'\n'}" || return 1
+        case "$mode" in
+            configure)   __wt_copyenv_configure "$root" "$cfg_source" "${cfg_files%$'\n'}" || return 1 ;;
+            add-file)    __wt_copyenv_add_files "$root" "${cfg_files%$'\n'}" || return 1 ;;
+            remove-file) __wt_copyenv_remove_files "$root" "${cfg_files%$'\n'}" || return 1 ;;
+            set-source)  __wt_copyenv_set_source "$root" "$cfg_source" || return 1 ;;
+        esac
         return 0
     fi
     root=$(__wt_find_root) || return 1
